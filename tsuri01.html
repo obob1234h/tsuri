@@ -132,9 +132,33 @@ h2,h3,p{margin:0}
 .how p,.note{margin-top:.35em;font-size:.94em;color:#bfdce5}
 .how b,.lead{font-size:1.07em;font-weight:800;color:#fff7e6}
 .ranges{display:grid;gap:1em;margin:.4em 0 1.4em}
-.ranges label{display:flex;align-items:center;gap:1em}
-.ranges input{min-width:0;flex:1;accent-color:#ffbc4a;height:32px}
+.ranges label{display:grid;grid-template-columns:4em minmax(0,1fr) 2em;align-items:center;gap:1em}
+.ranges input{width:100%;min-width:0;accent-color:#ffbc4a;height:32px}
 .ranges output{font-variant-numeric:tabular-nums;text-align:right;width:2em}
+.soundCheck{padding:.85em 1em;border-radius:13px;background:#041e2d9c;border:1px solid #83cad653}
+.checkRow{display:flex;align-items:center;justify-content:space-between;gap:.55em}
+.checkRow .btn{flex:1;min-height:48px;background:linear-gradient(125deg,#146075,#0c455b);border-color:#73d4d7ab;color:#fff;padding:.73em .52em}
+.checkRow .ico{color:var(--gold)}
+.checkState{width:42%;min-width:7.5em;padding-left:.45em;line-height:1.42}
+.checkState small{color:#b8d6de;font-size:.86em}
+#audioState{display:flex;gap:.46em;align-items:center;font-family:system-ui,sans-serif;color:var(--gold);font-weight:700}
+#audioState:before{content:"";height:.54em;width:.54em;border-radius:50%;background:currentColor;box-shadow:0 0 .53em currentColor}
+#audioState[data-state=running]{color:#87efcd}
+#audioHint{font-size:.91em;color:#cee4ea;margin-top:.68em;line-height:1.5}
+.settingsPanel .ranges{margin:1.07em .18em .58em}
+.settingsActions{display:grid;grid-template-columns:1fr 1fr;gap:.75em}
+.settingsActions .btn{padding:.7em .5em}
+@media(max-width:360px){
+ .soundCheck{padding:.82em .64em}
+ .checkRow .btn{font-size:.98em;gap:.35em;padding:.64em .3em}
+ .checkState{min-width:7em;padding-left:0}
+}
+@media(max-height:550px) and (min-width:610px){
+ .panel.settingsPanel{width:min(100%,736px)}
+ .soundControls{display:grid;grid-template-columns:1fr 1fr;gap:1.25em;align-items:center}
+ .settingsPanel .ranges{margin:0;gap:.55em}
+ .settingsActions{margin-top:.32em}
+}
 .seat{display:flex;gap:1em;margin:1.2em 0}
 .seat .btn{flex:1;flex-direction:column;font-size:1.17em;padding:1.4em .6em}
 .seat .ico{width:2.32em;height:2.32em}
@@ -2319,16 +2343,53 @@ class Waterside{
  constructor(){
    this.voice=1;this.ctx=null;this.motors=[];this.bed=[];this.level=.79;this.ambient=.75;this.fx=.82;this.players=[];
    this.field=[];this.enabled=true;this.sea=false;this.day=0;this.clock=0;
+   this.primed=false;this.checkTone=null;this.active=false;this.issue='';this.changed=()=>{};
  }
- open(){
-   if(!this.ctx){
-    const Audio=window.AudioContext||window.webkitAudioContext;
-    if(!Audio)return;
-    const c=this.ctx=new Audio({latencyHint:'interactive'});
+ // Safari では最初の指のイベントと同じ呼び出しの中で生成・再開・無音再生を行う。
+ // pointerdown だけでは許可されない場合も touchend で再試行できるようにする。
+ unlock(){
+   if(document.hidden)return;
+   let c=this.ctx;
+   const fresh=!c||c.state==='closed';
+   if(fresh){
+     const Audio=window.AudioContext||window.webkitAudioContext;
+     if(!Audio){this.issue='非対応';this.changed();return}
+     try{c=new Audio()}catch{this.issue='起動失敗';this.changed();return}
+     this.ctx=c;this.primed=false;this.issue='';
+     c.onstatechange=()=>{if(c===this.ctx)this.changed()};
+   }
+   this.wake(fresh);
+   if(!this.primed){
+     try{
+       const silent=c.createBufferSource();
+       silent.buffer=c.createBuffer(1,128,c.sampleRate);
+       silent.connect(c.destination);
+       silent.onended=()=>silent.disconnect();
+       silent.start(0);
+       this.primed=true;
+     }catch{} // start が拒否されたときだけ、次の指のイベントでやり直す。
+   }
+   if(!fresh)return;
+   this.bed.length=this.motors.length=this.field.length=0;
+   this.bank=null;this.checkTone=null;
+   this.mixer(c);
+   if(this.active)this.start(this.sea,this.day);
+   this.changed()
+ }
+ wake(first=false){
+   const c=this.ctx;
+   if(!c||document.hidden||c.state==='closed')return;
+   if(!first&&c.state!=='suspended'&&c.state!=='interrupted')return;
+   // 許可待ちの Promise が未解決でも次のタップを妨げない。
+   try{c.resume()?.then(this.changed,this.changed)}catch{this.changed()}
+ }
+ mixer(c){
     this.out=c.createGain();this.out.gain.value=this.enabled?this.level:0;
     this.compressor=c.createDynamicsCompressor();
     const k=this.compressor;k.threshold.value=-15;k.knee.value=15;k.ratio.value=5.2;k.attack.value=.003;k.release.value=.21;
-    this.out.connect(k);k.connect(c.destination);
+    // 設定中の確認音と、一時停止中に鳴らしてはいけない釣り場の音を分ける。
+    this.gate=c.createGain();this.gate.gain.value=paused||recovering?0:1;
+    this.out.connect(this.gate);this.gate.connect(k);k.connect(c.destination);
     this.effects=c.createGain();this.effects.gain.value=this.fx;this.effects.connect(this.out);
     this.air=c.createGain();this.air.connect(this.out);this.air.gain.value=this.ambient;
     const echo=c.createConvolver(),tail=c.createGain();tail.gain.value=.104;
@@ -2345,12 +2406,44 @@ class Waterside{
     echo.buffer=impulse;
     const airSend=c.createGain();airSend.gain.value=.52;
     this.air.connect(airSend);airSend.connect(echo);this.effects.connect(echo);echo.connect(tail);tail.connect(this.out);
-    this.bank=soundPalette(c);
-    this.mechanism=[this.gearBuffer(false),this.gearBuffer(true)];
     this.noiseBuffer=c.createBuffer(1,round(2.91*c.sampleRate),c.sampleRate);
     const n=this.noiseBuffer.getChannelData(0);for(let j=0;j<n.length;j++)n[j]=r()*2-1;
+ }
+ open(){
+   if(!this.ctx||this.ctx.state==='closed')return;
+   this.resume();
+   // 野鳥の声やリールの合成は釣り場を開くときまで待つ。
+   if(!this.bank){
+     this.bank=soundPalette(this.ctx);
+     this.mechanism=[this.gearBuffer(false),this.gearBuffer(true)];
    }
-   if(this.ctx.state!=='running')this.ctx.resume().catch(()=>{});
+ }
+ stopTest(){
+   const tone=this.checkTone;if(!tone)return;
+   this.checkTone=null;
+   tone.stop();this.changed()
+ }
+ test(){
+   const c=this.ctx;
+   if(!c||c.state==='closed'||document.hidden){this.changed();return}
+   this.stopTest();
+   // ゲームの消音・音量設定を変更せず、同じ出力先に小さなド・ソを送る。
+   const o=c.createOscillator(),g=c.createGain(),t=c.currentTime;
+   o.connect(g);g.connect(this.compressor);
+   g.gain.value=0;
+   for(const [offset,hz] of [[0,523.25],[.25,783.99]]){
+     const at=t+offset;
+     o.frequency.setValueAtTime(hz,at);
+     g.gain.setValueAtTime(0,at);
+     g.gain.linearRampToValueAtTime(.112,at+.016);
+     g.gain.setValueAtTime(.112,at+.096);
+     g.gain.linearRampToValueAtTime(0,at+.218)
+   }
+   o.onended=()=>{
+     o.disconnect();g.disconnect();
+     if(this.checkTone===o){this.checkTone=null;this.changed()}
+   };
+   this.checkTone=o;o.start(t);o.stop(t+.49);this.changed()
  }
  gearBuffer(drag){
    const c=this.ctx,rate=c.sampleRate,r=prng(drag?219:325);
@@ -2385,8 +2478,8 @@ class Waterside{
    m.next=t+.042;
  }
  start(sea,day){
-   this.open();if(!this.ctx)return;
-   this.stop();this.sea=!!sea;this.day=day;
+   this.stop();this.sea=!!sea;this.day=day;this.active=true;
+   this.open();if(!this.ctx||this.ctx.state==='closed')return;
    this.scene=typeof game!=='undefined'?game:null;this.clock=0;this.lastPrize=-10;this.lastWave=-10;this.lastThrow=-10;this.lastNews=-10;this.airTick=0;this.wave=.24;this.nextBird=day===2?5.9:1.526;this.song=-1;
    this.frogs=2.18;this.insects=.494;this.leaf=1.15;this.knock=3.63;this.glint=1.12;this.waveId=0;
    this.air.gain.cancelScheduledValues(this.ctx.currentTime);this.air.gain.setTargetAtTime(this.ambient,this.ctx.currentTime,.07);
@@ -2403,6 +2496,7 @@ class Waterside{
    this.woodAt=0;this.dropAt=0;this.inFlock=0;this.lastDip=0;this.schoolSound={};
  }
  stop(){
+   this.active=false;
    if(this.field.length){
       for(const o of this.field){
          try{o.stop(this.ctx.currentTime+.08)}catch{}
@@ -2419,8 +2513,16 @@ class Waterside{
    }
    this.motors.length=0;
  }
- suspend(){if(this.ctx&&this.ctx.state!=='closed')this.ctx.suspend().catch(()=>{})}
- resume(){if(this.ctx&&this.ctx.state!=='running')this.ctx.resume().catch(()=>{})}
+ suspend(){
+   const c=this.ctx;if(!c||c.state==='closed')return;
+   this.gate.gain.value=0;this.stopTest();
+   try{c.suspend()?.catch(this.changed)}catch{this.changed()}
+ }
+ resume(){
+   if(!this.ctx||document.hidden)return;
+   this.gate.gain.value=paused||recovering?0:1;
+   this.wake()
+ }
  volume(){
    if(!this.ctx)return;
    const t=this.ctx.currentTime;
@@ -2471,7 +2573,7 @@ class Waterside{
    o.connect(f);f.connect(g);this.stereo(g,pan,bed);o.start(t,Math.random()*2.13);o.stop(t+dur+.02);
  }
  clip(key,x,amp,speed=1,at=0,bed=true,glide=0){
-   const c=this.ctx;if(!this.enabled||!c||!(amp>.00005))return;
+   const c=this.ctx;if(!this.enabled||!c||!this.bank?.[key]||!(amp>.00005))return;
    const o=c.createBufferSource(),g=c.createGain();
    if(!bed)amp*=this.voice;
    o.buffer=this.bank[key];o.playbackRate.value=clamp(speed,.41,2.22);g.gain.value=amp;
@@ -2655,6 +2757,7 @@ class Waterside{
    }
  }
  perk(step=0){
+   if(this.ctx?.state!=='running')return;
    this.note(660+step*200,1080+step*220,.128,.059,0,0,'sine',.003);
    this.hiss(1970,1260,3,.08,.066)
  }
@@ -2693,7 +2796,8 @@ class Waterside{
    try{this.playAction(type,p,d)}finally{this.voice=1;this.remote=false}
  }
  playAction(type,p,d){
-   if(!this.ctx||!this.enabled)return;
+   // 再開時に中断前の出来事が一斉に鳴らないようにする。
+   if(this.ctx?.state!=='running'||!this.enabled)return;
    if(this.scene?.restoring){
       // 一度に届いた古い飛沫と糸の振動は間引く。釣果や残り時間の通知は残す。
       if(type==='tap'||type==='jump'||type==='nibble'||type==='dash')return;
@@ -2872,7 +2976,7 @@ class Waterside{
    }
  }
  update(g,dt){
-   if(!this.ctx||!this.bed.length||!this.enabled)return;
+   if(this.ctx?.state!=='running'||!this.bed.length||!this.enabled)return;
    const t=this.clock+=dt,stamp=this.ctx.currentTime;
    this.scene=g;this.breeze(g,t,stamp);
    for(const p of g.players){
@@ -7042,7 +7146,7 @@ function toast(msg){
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('on'),2280);
 }
 function title(){
- returnTo='';lessonNext=null;screenName='title';paused=false;game=null;sound.stop();view.home();closeModal();hud.innerHTML='';
+ returnTo='';lessonNext=null;screenName='title';paused=false;game=null;sound.stop();sound.resume();view.home();closeModal();hud.innerHTML='';
  app.className='home';
  menus.innerHTML=`${passButton()}<div class="topTools">
   ${disc('help','遊び方','help')}
@@ -7058,12 +7162,13 @@ function title(){
  if(!logo)logo=wordmark();$('#brand').appendChild(logo);
 }
 function dialog(type,label,contents,symbol='',wide=''){
+ if(modalKind==='settings')sound.stopTest();
  $('#toast').classList.remove('on');modalKind=type;modal.innerHTML=`<div class="scrim"><section class="panel ${wide}" role="dialog" aria-label="${label}" aria-modal="true">
    <header>${symbol?icon(symbol):''}<h2>${label}</h2>${disc('close','閉じる','close','plain')}</header>
    <div class="inside">${contents}</div>
  </section></div>`;
 }
-function closeModal(){modalKind='';modal.innerHTML=''}
+function closeModal(){if(modalKind==='settings')sound.stopTest();modalKind='';modal.innerHTML=''}
 function guide(){
  dialog('help','遊び方',`<div class="how">
   <div>${icon('rod')}<article><b>キャストを長押し</b><p>離すと投げる。長く押すほど沖の大物を狙える。</p></article></div>
@@ -7076,9 +7181,34 @@ function guide(){
   <div>${icon('cup')}<article><b>ヌシを狙うなら</b><p>回遊の合図が出たら、特上エサで半分以上の力でキャスト。湖は大物竿、外洋は伝説の竿を用意しよう。</p></article></div>
  </div>${!paused?action('lesson','30秒体験','rod','full'):''}${action('close','わかった','tick','primary full')}`,'book')
 }
+function showAudioState(){
+ if(modalKind!=='settings')return;
+ const el=$('#audioState'),state=sound.issue||sound.ctx?.state||'未起動';
+ if(el.dataset.state!==state){el.textContent=state;el.dataset.state=state}
+ let hint='「ド・ソ」を一定の音量で鳴らします。';
+ if(sound.issue)hint=sound.issue==='非対応'?'このブラウザは音声に対応していません。':'起動できません。もう一度タップしてください。';
+ else if(state==='interrupted')hint='中断中です。再度タップしてください。';
+ else if(state!=='running')hint='「音のテスト」で再開を試みます。';
+ else if(sound.checkTone)hint='確認音を再生中…';
+ else if(!sound.enabled)hint='消音中です。確認音だけ鳴ります。';
+ else if(!sound.level)hint='全体音量が0です。確認音だけ鳴ります。';
+ else if(!sound.ambient&&!sound.fx)hint='環境音と効果音が両方とも0です。';
+ $('#audioHint').textContent=hint;
+}
 function settings(){
- dialog('settings','設定',`<div class="ranges">${[['level','全体音量'],['ambient','環境音'],['fx','効果音']].map(([k,n])=>`<label>${n}<input type="range" data-volume="${k}" value="${round(sound[k]*100)}" min="0" max="100"><output>${round(sound[k]*100)}</output></label>`).join('')}</div>${action('help','遊び方','book','full')}${action('close','決定','tick','primary full')}
- ${!paused&&!futureSave?`<div class="eraseMenu"><b>データ初期化</b><div class="segRow">${[0,1,2].map(k=>action('askErase/'+k,k===2?'すべて':playerName(k),'','seg')).join('')}</div></div>`:''}`,'settings')
+ dialog('settings','設定',`<div class="soundControls">
+ <div class="soundCheck">
+  <div class="checkRow">
+   ${action('soundTest','音のテスト','sound','','aria-describedby="audioHint"')}
+   <div class="checkState"><small>AudioContext</small><output id="audioState" aria-label="AudioContextの状態" aria-live="polite"></output></div>
+  </div>
+  <p id="audioHint"></p>
+  ${sound.enabled?'':action('soundOn','ゲームの消音を解除','sound','full')}
+ </div>
+ <div class="ranges">${[['level','全体音量'],['ambient','環境音'],['fx','効果音']].map(([k,n])=>`<label>${n}<input type="range" data-volume="${k}" value="${round(sound[k]*100)}" min="0" max="100"><output>${round(sound[k]*100)}</output></label>`).join('')}</div>
+ </div><div class="settingsActions">${action('help','遊び方','book','full')}${action('close','決定','tick','primary full')}</div>
+ ${!paused&&!futureSave?`<div class="eraseMenu"><b>データ初期化</b><div class="segRow">${[0,1,2].map(k=>action('askErase/'+k,k===2?'すべて':playerName(k),'','seg')).join('')}</div></div>`:''}`,'settings','settingsPanel');
+ showAudioState()
 }
 function localOptions(){
  dialog('local','ふたり対戦',`<p class="lead">1台で遊びます。座る向きを選んでください。</p>
@@ -7351,10 +7481,13 @@ function go(id){
  if(id==='pause')pauseGame();
  if(id==='resume')resume();
  if(id==='leave')dialog('leave','対戦を終了しますか？','<p>この試合の得点は記録されません。</p>'+action('close','キャンセル','','full')+action('title','終了する','home','full primary'));
- if(id==='sound'){
-   sound.enabled=!sound.enabled;sound.volume();storeVolume();
-   $('[data-do="sound"]').innerHTML=icon(sound.enabled?'sound':'muted');
-   toast(sound.enabled?'音をオンにしました':'消音中')
+ if(id==='soundTest'){sound.test();return}
+ if(id==='sound'||id==='soundOn'){
+   sound.enabled=id==='soundOn'||!sound.enabled;sound.volume();storeVolume();
+   const toggle=$('[data-do="sound"]');
+   if(toggle)toggle.innerHTML=icon(sound.enabled?'sound':'muted');
+   if(id==='soundOn'){$('[data-do="soundOn"]')?.remove();showAudioState()}
+   else toast(sound.enabled?'音をオンにしました':'消音中')
  }
  if(id==='settings')settings();
  if(id==='help')guide();
@@ -9026,8 +9159,21 @@ function keepWater(){
     if(!recovering)return;
     clearTimeout(timer);recovering=false;cover?.remove();cover=null;
     view.resize();placeIfActive();resetClock();
-    if(!document.hidden)toast('画面が戻りました')
+    if(!document.hidden){sound.resume();toast('画面が戻りました')}
  })
+}
+function bindAudio(){
+ sound.changed=showAudioState;
+ // タップを消費する操作ボタンより先に実行する。クリックはキーボードや読み上げ操作にも対応。
+ const unlock=()=>sound.unlock();
+ for(const type of ['pointerdown','touchend','click']){
+   document.addEventListener(type,unlock,{capture:true,passive:true})
+ }
+ const hide=()=>{pauseGame();sound.suspend()};
+ const show=()=>{if(!document.hidden){sound.resume();resetClock()}};
+ document.addEventListener('visibilitychange',()=>document.hidden?hide():show());
+ window.addEventListener('pagehide',hide);
+ window.addEventListener('pageshow',show)
 }
 function bind(){
  keepWater();bindSea();
@@ -9068,7 +9214,7 @@ function bind(){
  document.addEventListener('click',e=>{
    const el=e.target.closest('[data-do]');if(!el||el.disabled)return;
    if(modalKind&&!modal.contains(el))return;
-   if(!paused)sound.perk();
+   if(!paused&&el.dataset.do!=='soundTest'&&el.dataset.do!=='sound')sound.perk();
    go(el.dataset.do);
  });
  document.addEventListener('change',e=>{
@@ -9080,7 +9226,7 @@ function bind(){
  });
  document.addEventListener('input',e=>{
    let key=e.target.dataset.volume;if(!key)return;
-   sound[key]=+e.target.value/100;e.target.nextElementSibling.textContent=e.target.value;sound.volume();storeVolume()
+   sound[key]=+e.target.value/100;e.target.nextElementSibling.textContent=e.target.value;sound.volume();storeVolume();showAudioState()
  });
  // Safari のツールバー移動と端末の回転は別々に届くため、実際の幅と高さで重複を除く。
  const fit=()=>{
@@ -9091,11 +9237,6 @@ function bind(){
  window.visualViewport?.addEventListener('resize',fit);
  if(window.ResizeObserver){view.observer=new ResizeObserver(fit);view.observer.observe(app)}
  window.addEventListener('orientationchange',()=>requestAnimationFrame(fit));
- document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){pauseGame();sound.suspend()}else resetClock()
- });
- window.addEventListener('pagehide',()=>{pauseGame();sound.suspend()});
- window.addEventListener('pageshow',resetClock);
  window.addEventListener('blur',releaseAll)
 }
 function placeIfActive(){if(screenName==='game')placeHUD()}
@@ -9116,8 +9257,9 @@ function frame(t){
  if(screenName==='game'){updateHud(dt);if(view.level>=7)applyControls(view.lite,game)}
 }
 async function boot(){
+ readData();bindAudio();
  T=await import(CONFIG.engine).catch(()=>import(CONFIG.alternate));
- readData();view=new View();bind();menus.hidden=true;title();
+ view=new View();bind();menus.hidden=true;title();
  // シェーダーの初回準備中に題字だけを出さず、湖の描画を合成してから幕を開ける。
  view.draw(0,0);
  await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
